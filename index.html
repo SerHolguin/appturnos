@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#111827" />
+  <title>Mis Turnos</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #0f172a; color: #f8fafc; }
+    header { position: sticky; top: 0; background: #111827; padding: 12px 16px; border-bottom: 1px solid #1f2937; display: flex; justify-content: space-between; align-items: center; }
+    main { padding: 16px; max-width: 680px; margin: 0 auto; }
+    .card { background: #1e293b; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+    label { display: block; font-size: 12px; color: #94a3b8; margin-bottom: 4px; }
+    input, select, button { width: 100%; box-sizing: border-box; padding: 10px; border-radius: 8px; border: 1px solid #334155; font-size: 15px; }
+    input, select { background: #0f172a; color: #f8fafc; margin-bottom: 10px; }
+    button { background: #2563eb; color: #fff; border: none; font-weight: 600; cursor: pointer; margin-top: 4px; }
+    button.sec { background: #334155; }
+    button.ok { background: #16a34a; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .dias { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+    .dia { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 8px; text-align: left; cursor: pointer; }
+    .dia strong { display: block; font-size: 15px; }
+    .dia span { display: block; font-size: 12px; color: #93c5fd; }
+    .dia small { display: block; font-size: 11px; color: #94a3b8; }
+    .estado { font-size: 13px; color: #86efac; min-height: 18px; margin-top: 8px; white-space: pre-line; }
+    .oculto { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Turnos</strong>
+    <button class="sec" style="width:auto;padding:6px 12px;margin:0;" onclick="toggleAjustes()">Ajustes</button>
+  </header>
+
+  <main>
+    <section id="panelAjustes" class="card oculto">
+      <h3>Ajustes de conexión</h3>
+      <label>URL de Apps Script (/exec)</label>
+      <input id="cfgUrl" placeholder="https://script.google.com/macros/s/.../exec" />
+      <label>Clave (token)</label>
+      <input id="cfgToken" placeholder="tu_clave" />
+      <label>ID de Google Calendar (prueba o definitivo)</label>
+      <input id="cfgCalId" placeholder="abc123@group.calendar.google.com" />
+      <div class="row">
+        <button class="ok" onclick="guardarAjustes()">Guardar ajustes</button>
+        <button class="sec" onclick="guardarCalendarIdRemoto()">Guardar ID en hoja</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <div>
+          <label>Nº Agente</label>
+          <input id="agenteInput" placeholder="Ej. 104" />
+        </div>
+        <div>
+          <label>Mes</label>
+          <select id="mesSelect" onchange="renderMes()"></select>
+        </div>
+      </div>
+      <div class="row">
+        <button onclick="cargarEstado()">Cargar cuadrante</button>
+        <button class="sec" onclick="volcarAgente()">Volcar agente (B4)</button>
+      </div>
+      <button class="ok" onclick="sincronizarCalendar()">Sincronizar Google Calendar</button>
+      <div id="estado" class="estado"></div>
+    </section>
+
+    <section class="card">
+      <h3 id="tituloMes" style="margin-top:0;">Días</h3>
+      <div id="gridDias" class="dias"></div>
+    </section>
+  </main>
+
+  <script>
+    const NOMBRES_MES = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+    let datosApp = null;
+
+    function cfg() {
+      return {
+        url: (localStorage.getItem("turnos_url") || "").trim(),
+        token: (localStorage.getItem("turnos_token") || "").trim(),
+        calId: (localStorage.getItem("turnos_cal_id") || "").trim()
+      };
+    }
+
+    function cargarAjustesEnCampos() {
+      const c = cfg();
+      document.getElementById("cfgUrl").value = c.url;
+      document.getElementById("cfgToken").value = c.token;
+      document.getElementById("cfgCalId").value = c.calId;
+    }
+
+    function toggleAjustes() {
+      document.getElementById("panelAjustes").classList.toggle("oculto");
+    }
+
+    function guardarAjustes() {
+      localStorage.setItem("turnos_url", document.getElementById("cfgUrl").value.trim());
+      localStorage.setItem("turnos_token", document.getElementById("cfgToken").value.trim());
+      localStorage.setItem("turnos_cal_id", document.getElementById("cfgCalId").value.trim());
+      setEstado("Ajustes guardados en este móvil.");
+    }
+
+    function setEstado(msg) {
+      document.getElementById("estado").textContent = msg;
+    }
+
+    async function apiPost(payload) {
+      const c = cfg();
+      if (!c.url || !c.token) {
+        setEstado("Configura primero la URL y la clave en Ajustes.");
+        return null;
+      }
+      const res = await fetch(c.url, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ ...payload, token: c.token })
+      });
+      return await res.json();
+    }
+
+    async function guardarCalendarIdRemoto() {
+      const calId = document.getElementById("cfgCalId").value.trim();
+      localStorage.setItem("turnos_cal_id", calId);
+      setEstado("Guardando ID en la hoja...");
+      const data = await apiPost({ action: "setCalendarId", calendarId: calId });
+      if (!data) return;
+      setEstado(data.ok ? ("ID guardado en hoja: " + (data.nombre || calId)) : ("Error: " + data.error));
+    }
+
+    async function cargarEstado() {
+      const c = cfg();
+      if (!c.url || !c.token) {
+        document.getElementById("panelAjustes").classList.remove("oculto");
+        setEstado("Pega tu URL y tu clave en Ajustes.");
+        return;
+      }
+      const agente = encodeURIComponent(document.getElementById("agenteInput").value.trim());
+      setEstado("Cargando turnos...");
+      const url = `${c.url}?action=estado&agente=${agente}&token=${encodeURIComponent(c.token)}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!data.ok) {
+        setEstado("Error: " + (data.error || "no se pudo cargar"));
+        return;
+      }
+      datosApp = data;
+      localStorage.setItem("turnos_cache", JSON.stringify(data));
+      if (data.agenteActual && !document.getElementById("agenteInput").value) {
+        document.getElementById("agenteInput").value = data.agenteActual;
+      }
+      if (data.calendarId && !c.calId) {
+        localStorage.setItem("turnos_cal_id", data.calendarId);
+        document.getElementById("cfgCalId").value = data.calendarId;
+      }
+      poblarMeses();
+      renderMes();
+      setEstado("Cuadrante actualizado.");
+    }
+
+    function poblarMeses() {
+      const sel = document.getElementById("mesSelect");
+      const prev = sel.value;
+      sel.innerHTML = "";
+      (datosApp.cuadrante || []).forEach((m, idx) => {
+        const opt = document.createElement("option");
+        opt.value = idx;
+        opt.textContent = `${NOMBRES_MES[m.mes]} ${m.anio}`;
+        sel.appendChild(opt);
+      });
+      if (prev !== "" && sel.options[prev]) sel.value = prev;
+    }
+
+    function renderMes() {
+      if (!datosApp || !datosApp.cuadrante) return;
+      const idx = Number(document.getElementById("mesSelect").value || 0);
+      const mes = datosApp.cuadrante[idx];
+      if (!mes) return;
+
+      document.getElementById("tituloMes").textContent = `${NOMBRES_MES[mes.mes]} ${mes.anio}`;
+      const grid = document.getElementById("gridDias");
+      grid.innerHTML = "";
+
+      for (let d = 0; d < mes.dias; d++) {
+        const codigo = (mes.codigos && mes.codigos[d]) || "—";
+        const horas = (mes.horas && mes.horas[d]) || "";
+        const horario = (datosApp.horarios && codigo !== "—" && datosApp.horarios[codigo]) || "";
+
+        const btn = document.createElement("button");
+        btn.className = "dia";
+        btn.innerHTML = `<strong>Día ${d + 1}</strong><span>${codigo}</span><small>${horas ? horas + "h" : ""}${horario ? " · " + horario : ""}</small>`;
+        btn.onclick = () => editarDia(mes, d + 1, codigo);
+        grid.appendChild(btn);
+      }
+    }
+
+    async function editarDia(mes, dia, actual) {
+      const nuevo = prompt(`Cambiar turno del día ${dia} (${NOMBRES_MES[mes.mes]} ${mes.anio}):`, actual === "—" ? "" : actual);
+      if (nuevo === null) return;
+      setEstado(`Guardando día ${dia}...`);
+      const data = await apiPost({
+        action: "cambiarTurno",
+        anio: mes.anio,
+        mes: mes.mes,
+        dia: dia,
+        codigoNuevo: nuevo.trim()
+      });
+      if (!data) return;
+      if (!data.ok) {
+        setEstado("Error: " + data.error);
+        return;
+      }
+      mes.codigos[dia - 1] = data.codigo;
+      mes.horas[dia - 1] = data.horas;
+      renderMes();
+      setEstado(`Día ${dia} actualizado a ${data.codigo || "vacío"} (${data.horas || "—"}h).`);
+    }
+
+    async function volcarAgente() {
+      const agente = document.getElementById("agenteInput").value.trim();
+      setEstado("Volcando agente en la hoja...");
+      const data = await apiPost({ action: "volcarAgente", agente });
+      if (!data) return;
+      if (!data.ok) {
+        setEstado("Error: " + data.error);
+        return;
+      }
+      await cargarEstado();
+    }
+
+    async function sincronizarCalendar() {
+      setEstado("Sincronizando con Google Calendar...");
+      const data = await apiPost({ action: "syncCalendar" });
+      if (!data) return;
+      setEstado(data.ok ? "Calendar sincronizado." : ("Error: " + data.error));
+    }
+
+    cargarAjustesEnCampos();
+    const cache = localStorage.getItem("turnos_cache");
+    if (cache) {
+      try { datosApp = JSON.parse(cache); poblarMeses(); renderMes(); setEstado("Mostrando copia guardada en el móvil."); } catch (_) {}
+    }
+  </script>
+</body>
+</html>
